@@ -1,0 +1,141 @@
+# wipedeck
+
+**Procedural broadcast & documentary video transitions** — eight CPU-only transitions (ink bleed, whip pan, film burn, parchment tear, iris shutter, split curtain, map fold, glitch slice) rendered between your own images/clips or the built-in documentary demo scenes. Exports MP4, GIF, PNG sequences and standalone **alpha-channel luma mattes** (RGBA PNG sequence or WebM VP9 with alpha) for use as transition stingers in any editor. Includes a local dark-mode web UI, `wipedeck studio`.
+
+![wipedeck demo montage cycling through all eight transitions](docs/demo.gif)
+
+---
+
+## Proof Sheet
+
+All eight transitions at keyframes t = 0.00, 0.25, 0.50, 0.75 and 1.00 (Scene A → Scene B).
+
+![wipedeck proof sheet: 8 transitions × 5 keyframes](docs/proof-sheet.png)
+
+---
+
+## Transitions
+
+| # | Transition | Look |
+| --- | --- | --- |
+| 01 | `ink-bleed` | Organic ink / watercolour luma-matte expansion with a feathered capillary edge and wet rim |
+| 02 | `whip-pan` | Directional motion-blur streak with a slight RGB chromatic split |
+| 03 | `film-burn` | Warm amber / crimson light-leak overexposure flare with gate grain |
+| 04 | `parchment-tear` | Jagged fibrous paper-edge wipe with a drop shadow along the tear seam |
+| 05 | `iris-shutter` | Mechanical six-blade camera aperture iris with a metallic rim |
+| 06 | `split-curtain` | Dual-panel editorial slide reveal with a thin gold and white divider rule |
+| 07 | `map-fold` | Crease / fold wipe with a mirrored parchment back, perspective taper and fold-line shading |
+| 08 | `glitch-slice` | Horizontal scanline offsets, RGB channel shear and block corruption for investigative cuts |
+
+Every transition is deterministic for a given `--seed`, starts exactly on Scene A and lands exactly on Scene B.
+
+## Features
+
+- **Sources**: two images (PNG/JPG/WebP…), two video clips (anything ffmpeg reads), built-in procedural scenes (`coast`, `city`, `desert`, `forest`), or any mix. Inputs are scaled and centre-cropped to the output frame.
+- **Outputs**: `mp4` (H.264, CRF 16), `gif` (per-clip palette), `png-seq`, `matte` (RGBA PNG sequence luma matte) and `matte-webm` (VP9 with alpha).
+- **Control**: duration, FPS, resolution, easing (`linear`, `ease-in-out`, `cubic`, `expo`, `back`), direction (`left`, `right`, `up`, `down`) and seed.
+- **Pure CPU**: NumPy + Pillow for pixels, ffmpeg for encoding/decoding. No GPU, no network.
+
+## Installation
+
+```bash
+pip install -e .
+# with dev tools (pytest, ruff):
+pip install -e ".[dev]"
+```
+
+Requires Python 3.11+. Install `ffmpeg` on `PATH` for MP4/GIF/WebM output and video-clip input.
+
+## Quick Start
+
+```bash
+# Built-in documentary demo scenes, ink bleed, 1080p MP4
+wipedeck render -t ink-bleed -o ink.mp4 --resolution 1920x1080
+
+# Your own images or clips
+wipedeck render -t parchment-tear -a shot_a.jpg -b shot_b.mp4 -o tear.mp4 --duration 1.0 --easing cubic
+
+# Standalone alpha luma matte for your editor (RGBA PNG sequence)
+wipedeck render -t iris-shutter -f matte -o iris_matte/ --direction up
+
+# Alpha matte as WebM VP9 with alpha
+wipedeck render -t film-burn -f matte-webm -o burn_stinger.webm
+
+# Proof sheet and demo montage
+wipedeck sheet -o docs/proof-sheet.png
+wipedeck demo -o docs/demo.gif
+
+# Interactive studio
+wipedeck studio --open
+```
+
+## CLI Reference
+
+```
+wipedeck render [-t TRANSITION] [-a SRC_A] [-b SRC_B] [-o OUTPUT] [-f FORMAT]
+                [--scene-a NAME] [--scene-b NAME] [--duration SEC] [--fps FPS]
+                [--resolution WxH] [--easing NAME] [--direction DIR] [--seed N] [--json]
+wipedeck sheet  [-o proof-sheet.png] [-a SRC_A] [-b SRC_B] [--easing NAME] [--direction DIR] [--seed N]
+wipedeck demo   [-o demo.gif] [--fps N]
+wipedeck studio [--host 127.0.0.1] [--port 8765] [--open]
+wipedeck list
+```
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `-t, --transition` | `ink-bleed` | one of the eight transitions |
+| `-a, --a` / `-b, --b` | built-in scenes | image, video clip, or `scene:<name>` |
+| `-f, --format` | inferred from extension | `mp4`, `gif`, `png-seq`, `matte`, `matte-webm` |
+| `--duration` | `1.2` | seconds |
+| `--fps` | `30` | frames per second |
+| `--resolution` | `1280x720` | even width and height |
+| `--easing` | `ease-in-out` | `linear`, `ease-in-out`, `cubic`, `expo`, `back` |
+| `--direction` | `left` | `left`, `right`, `up`, `down` |
+| `--seed` | `7` | controls organic patterns and glitch slices |
+
+### Using the luma matte
+
+In the matte output, alpha (and luma) is `0` where Scene A shows and `1` where Scene B shows. Put Scene B on the track above Scene A and apply the matte as a luma/alpha track matte; the transition then runs on your own footage at full quality.
+
+## Python API
+
+```python
+from wipedeck import RenderSpec, render_frames, render_to_file
+
+spec = RenderSpec(
+    transition="split-curtain",
+    source_a="shot_a.png",   # or None for the built-in scene
+    source_b="shot_b.mp4",
+    duration=1.0,
+    fps=30,
+    width=1920,
+    height=1080,
+    easing="cubic",
+    direction="left",
+    seed=7,
+)
+frames = render_frames(spec)                  # list of float32 RGB frames in [0, 1]
+render_to_file(spec, "curtain.mp4")
+render_to_file(spec, "curtain_matte/", "matte")
+```
+
+## wipedeck studio
+
+`wipedeck studio --open` starts a local dark-mode web UI (Python standard library `http.server`, bound to `127.0.0.1`):
+
+- transition picker for all eight transitions
+- scrub slider and keyframe strip (t = 0, 0.25, 0.5, 0.75, 1) with live frame preview
+- composite / alpha luma matte preview toggle, play button
+- scene, easing, direction, seed, duration, FPS and export resolution controls
+- one-click export of MP4, GIF, alpha matte WebM (VP9) and alpha matte PNG sequence (zip)
+
+## Development
+
+```bash
+ruff check .
+pytest
+```
+
+## License
+
+MIT License — Copyright (c) 2026 proofgauge.

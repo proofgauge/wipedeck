@@ -1,0 +1,282 @@
+"""Rendering pipeline: sources -> transition frames -> MP4 / GIF / PNG sequence / alpha matte."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from wipedeck.easing import EASINGS, get_easing
+from wipedeck.noise import cover_resize
+from wipedeck.scenes import SCENE_NAMES, render_scene
+from wipedeck.transitions import DIRECTIONS, TRANSITIONS, TransitionContext
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".gif"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+FORMATS = ("mp4", "gif", "png-seq", "matte", "matte-webm")
+
+
+def ffmpeg_available() -> bool:
+    return shutil.which("ffmpeg") is not None
+
+
+def _require_ffmpeg() -> None:
+    if not ffmpeg_available():
+        raise RuntimeError("ffmpeg was not found on PATH; install ffmpeg for video input/output")
+
+
+def to_uint8(img: np.ndarray) -> np.ndarray:
+    return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+
+def load_image(path: str | Path, h: int, w: int) -> np.ndarray:
+    with Image.open(path) as im:
+        arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+    return cover_resize(arr, w, h)
+
+
+def probe_is_video(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in VIDEO_EXTS
+
+
+class Source:
+    """A still image, a video clip, or a built-in procedural scene."""
+
+    def __init__(self, spec: str | None, h: int, w: int, fps: float, default_scene: str):
+        self.h, self.w, self.fps = h, w, fps
+        self.frames: list[np.ndarray] | None = None
+        self.still: np.ndarray | None = None
+        self.label = ""
+        if spec is None or spec in SCENE_NAMES or spec.startswith("scene:"):
+            name = default_scene if spec is None else spec.removeprefix("scene:")
+            self.still = render_scene(name, h, w)
+            self.label = f"scene:{name}"
+            return
+        p = Path(spec)
+        if not p.exists():
+            raise FileNotFoundError(f"source not found: {spec} (built-in scenes: {', '.join(SCENE_NAMES)})")
+        if probe_is_video(p):
+            self.frames = decode_video(p, h, w, fps)
+            self.label = p.name
+        else:
+            self.still = load_image(p, h, w)
+            self.label = p.name
+
+    def frame(self, index: int, from_end: bool = False) -> np.ndarray:
+        if self.still is not None:
+            return self.still
+        assert self.frames is not None
+        n = len(self.frames)
+        if from_end:
+            return self.frames[min(index, n - 1)]
+        return self.frames[max(0, n - 1 - index)]
+
+
+def decode_video(path: Path, h: int, w: int, fps: float) -> list[np.ndarray]:
+    """Decode a clip to RGB frames at ``fps``, scaled/cropped to cover ``w`` x ``h``."""
+    _require_ffmpeg()
+    vf = f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}"
+    cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    proc = subprocess.run(cmd, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg could not decode {path}: {proc.stderr.decode(errors='replace')[:400]}")
+    buf = np.frombuffer(proc.stdout, dtype=np.uint8)
+    n = buf.size // (h * w * 3)
+    if n == 0:
+        raise RuntimeError(f"no frames decoded from {path}")
+    arr = buf[: n * h * w * 3].reshape(n, h, w, 3).astype(np.float32) / 255.0
+    return [arr[i] for i in range(n)]
+
+
+@dataclass
+class RenderSpec:
+    transition: str = "ink-bleed"
+    source_a: str | None = None
+    source_b: str | None = None
+    scene_a: str = "coast"
+    scene_b: str = "city"
+    duration: float = 1.2
+    fps: float = 30.0
+    width: int = 1280
+    height: int = 720
+    easing: str = "ease-in-out"
+    direction: str = "left"
+    seed: int = 7
+
+    def validate(self) -> None:
+        if self.transition not in TRANSITIONS:
+            raise ValueError(f"unknown transition {self.transition!r}; choose from {', '.join(TRANSITIONS)}")
+        if self.easing not in EASINGS:
+            raise ValueError(f"unknown easing {self.easing!r}; choose from {', '.join(EASINGS)}")
+        if self.direction not in DIRECTIONS:
+            raise ValueError(f"unknown direction {self.direction!r}; choose from {', '.join(DIRECTIONS)}")
+        if self.duration <= 0 or self.fps <= 0:
+            raise ValueError("duration and fps must be positive")
+        if self.width < 16 or self.height < 16:
+            raise ValueError("resolution must be at least 16x16")
+        if self.width % 2 or self.height % 2:
+            raise ValueError("width and height must be even (required by H.264 / VP9 4:2:0)")
+
+    @property
+    def frame_count(self) -> int:
+        return max(2, round(self.duration * self.fps))
+
+
+def _resolve(spec: RenderSpec) -> tuple[Source, Source]:
+    a = spec.source_a if spec.source_a is not None else f"scene:{spec.scene_a}"
+    b = spec.source_b if spec.source_b is not None else f"scene:{spec.scene_b}"
+    return (
+        Source(a, spec.height, spec.width, spec.fps, spec.scene_a),
+        Source(b, spec.height, spec.width, spec.fps, spec.scene_b),
+    )
+
+
+def iter_frames(spec: RenderSpec, matte: bool = False) -> Iterator[np.ndarray]:
+    """Yield transition frames (float RGB, or float matte when ``matte``)."""
+    spec.validate()
+    src_a, src_b = _resolve(spec)
+    n = spec.frame_count
+    ease = get_easing(spec.easing)
+    fn = TRANSITIONS[spec.transition]
+    ctx = TransitionContext(seed=spec.seed, direction=spec.direction)
+    for i in range(n):
+        raw = i / (n - 1)
+        ctx.raw = raw
+        fa = src_a.frame(n - 1 - i, from_end=False) if src_a.frames is not None else src_a.frame(i)
+        fb = src_b.frame(i, from_end=True)
+        p = float(np.clip(ease(raw), 0.0, 1.0))
+        rgb, m = fn(fa, fb, p, ctx)
+        if i == 0:
+            rgb, m = fa, np.zeros(fa.shape[:2], np.float32)
+        elif i == n - 1:
+            rgb, m = fb, np.ones(fb.shape[:2], np.float32)
+        yield m if matte else rgb
+
+
+def render_frames(spec: RenderSpec) -> list[np.ndarray]:
+    return list(iter_frames(spec))
+
+
+def render_frame_at(spec: RenderSpec, t: float) -> tuple[np.ndarray, np.ndarray]:
+    """Render a single frame at normalised time ``t`` in [0, 1]; returns (rgb, matte)."""
+    spec.validate()
+    src_a, src_b = _resolve(spec)
+    n = spec.frame_count
+    i = round(float(np.clip(t, 0, 1)) * (n - 1))
+    raw = i / (n - 1)
+    fa = src_a.frame(n - 1 - i) if src_a.frames is not None else src_a.frame(i)
+    fb = src_b.frame(i, from_end=True)
+    if i == 0:
+        return fa, np.zeros(fa.shape[:2], np.float32)
+    if i == n - 1:
+        return fb, np.ones(fb.shape[:2], np.float32)
+    ctx = TransitionContext(seed=spec.seed, direction=spec.direction, raw=raw)
+    p = float(np.clip(get_easing(spec.easing)(raw), 0.0, 1.0))
+    return TRANSITIONS[spec.transition](fa, fb, p, ctx)
+
+
+def matte_rgba(m: np.ndarray) -> np.ndarray:
+    """Pack a luma matte as RGBA: white RGB with the matte in both luma and alpha."""
+    g = to_uint8(m)
+    return np.dstack([g, g, g, g])
+
+
+def _write_png_sequence(frames: Iterator[np.ndarray], out_dir: Path, rgba: bool = False) -> int:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for i, f in enumerate(frames):
+        arr = matte_rgba(f) if rgba else to_uint8(f)
+        Image.fromarray(arr, "RGBA" if rgba else "RGB").save(out_dir / f"frame_{i:05d}.png", optimize=False)
+        count += 1
+    return count
+
+
+def _encode_mp4(seq_dir: Path, out: Path, fps: float) -> None:
+    _require_ffmpeg()
+    cmd = [
+        "ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
+        "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart", str(out),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True)
+
+
+def _encode_gif(seq_dir: Path, out: Path, fps: float) -> None:
+    _require_ffmpeg()
+    vf = ("split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];"
+          "[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
+           "-vf", vf, "-loop", "0", str(out)]
+    subprocess.run(cmd, check=True, capture_output=True)
+
+
+def _encode_webm_alpha(seq_dir: Path, out: Path, fps: float) -> None:
+    _require_ffmpeg()
+    cmd = ["ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
+           "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "24", "-auto-alt-ref", "0",
+           str(out)]
+    subprocess.run(cmd, check=True, capture_output=True)
+
+
+def infer_format(output: str | Path, fmt: str | None) -> str:
+    if fmt:
+        if fmt not in FORMATS:
+            raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
+        return fmt
+    p = Path(output)
+    ext = p.suffix.lower()
+    if ext == ".mp4":
+        return "mp4"
+    if ext == ".gif":
+        return "gif"
+    if ext == ".webm":
+        return "matte-webm"
+    if ext == "":
+        return "png-seq"
+    raise ValueError(f"cannot infer format from {output!r}; pass --format")
+
+
+def render_to_file(spec: RenderSpec, output: str | Path, fmt: str | None = None) -> dict:
+    """Render ``spec`` to ``output`` and return a small report dictionary."""
+    spec.validate()
+    fmt = infer_format(output, fmt)
+    out = Path(output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    n = spec.frame_count
+    if fmt == "png-seq":
+        n = _write_png_sequence(iter_frames(spec), out)
+    elif fmt == "matte":
+        n = _write_png_sequence(iter_frames(spec, matte=True), out, rgba=True)
+    else:
+        with tempfile.TemporaryDirectory(prefix="wipedeck-") as tmp:
+            seq = Path(tmp)
+            _write_png_sequence(iter_frames(spec, matte=(fmt == "matte-webm")), seq, rgba=(fmt == "matte-webm"))
+            if fmt == "mp4":
+                _encode_mp4(seq, out, spec.fps)
+            elif fmt == "gif":
+                _encode_gif(seq, out, spec.fps)
+            else:
+                _encode_webm_alpha(seq, out, spec.fps)
+    return {
+        "output": str(out),
+        "format": fmt,
+        "transition": spec.transition,
+        "frames": n,
+        "fps": spec.fps,
+        "duration": round(n / spec.fps, 3),
+        "resolution": f"{spec.width}x{spec.height}",
+        "easing": spec.easing,
+        "direction": spec.direction,
+        "seed": spec.seed,
+    }
+
+
+def report_json(report: dict) -> str:
+    return json.dumps(report, indent=2)
