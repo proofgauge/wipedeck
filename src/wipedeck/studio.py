@@ -29,6 +29,7 @@ _STUDIO_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>wipedeck studio — Broadcast & Documentary Transitions</title>
 <style>
+:root { color-scheme: dark; }
   :root { --bg:#0b0d12; --panel:#12151d; --card:#181c26; --border:#28303f; --text:#eeeae2;
           --muted:#949bad; --gold:#d6aa5c; --gold2:#f0cc86; }
   * { box-sizing:border-box; }
