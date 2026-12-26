@@ -159,3 +159,17 @@ a longer previous render cause an error. Choose a fresh folder in that case.
 Keep free space for the new sequence and backups. Avoid concurrent writers
 and wait for the command to finish before reading the folder. Replacement in
 an existing folder cannot protect against power loss or a second disk failure.
+
+### Small screens
+
+The Studio adapts its controls and preview to narrow windows. Resizing the page leaves the export dimensions unchanged.
+
+To check the layout locally, start `wipedeck studio` on the loopback address.
+With Node.js, Playwright and Chromium installed, run the command below in a
+second terminal. Set `STUDIO_URL` to the local URL printed by Studio.
+The test checks the actual page at eight widths from 320 to 1280 pixels.
+Playwright is only needed for this test.
+
+```sh
+node tests/check-studio.cjs "$STUDIO_URL"
+```

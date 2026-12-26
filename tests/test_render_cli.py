@@ -84,21 +84,22 @@ def test_png_sequence_output(tmp_path):
     rep = render_to_file(_spec(), out, "png-seq")
     files = sorted(out.glob("*.png"))
     assert len(files) == rep["frames"] == 8
-    assert Image.open(files[0]).mode == "RGB"
+    with Image.open(files[0]) as image:
+        assert image.mode == "RGB"
 
 
 def test_matte_png_sequence_has_alpha(tmp_path):
     out = tmp_path / "matte"
     render_to_file(_spec(transition="parchment-tear"), out, "matte")
     files = sorted(out.glob("*.png"))
-    first = Image.open(files[0])
-    last = Image.open(files[-1])
-    mid = Image.open(files[len(files) // 2])
-    assert first.mode == "RGBA"
-    assert first.getchannel("A").getextrema() == (0, 0)
-    assert last.getchannel("A").getextrema() == (255, 255)
-    lo, hi = mid.getchannel("A").getextrema()
-    assert lo < hi
+    with Image.open(files[0]) as first:
+        assert first.mode == "RGBA"
+        assert first.getchannel("A").getextrema() == (0, 0)
+    with Image.open(files[-1]) as last:
+        assert last.getchannel("A").getextrema() == (255, 255)
+    with Image.open(files[len(files) // 2]) as mid:
+        lo, hi = mid.getchannel("A").getextrema()
+        assert lo < hi
 
 
 @needs_ffmpeg

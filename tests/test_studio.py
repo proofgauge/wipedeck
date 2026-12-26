@@ -51,13 +51,15 @@ def test_studio_frame(studio_url, query):
 def test_studio_bad_transition(studio_url):
     with pytest.raises(urllib.error.HTTPError) as exc:
         urllib.request.urlopen(studio_url + "/api/frame?transition=nope")
-    assert exc.value.code == 400
+    with exc.value as response:
+        assert response.code == 400
 
 
 def test_studio_404(studio_url):
     with pytest.raises(urllib.error.HTTPError) as exc:
         urllib.request.urlopen(studio_url + "/nope")
-    assert exc.value.code == 404
+    with exc.value as response:
+        assert response.code == 404
 
 
 def _post(url, body):

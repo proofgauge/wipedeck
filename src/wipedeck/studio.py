@@ -84,6 +84,20 @@ _STUDIO_HTML = r"""<!doctype html>
   .toggle button { flex:1; padding:7px; border-radius:8px; border:1px solid var(--border); background:var(--card);
                    color:var(--muted); cursor:pointer; font-size:12px; }
   .toggle button.on { color:var(--gold2); border-color:var(--gold); }
+
+@media (max-width: 900px) {
+  header, .brand, .toggle, .hud, .scrub .top { flex-wrap: wrap; gap: 8px; }
+  header, main { padding: 12px; }
+  main { grid-template-columns: minmax(0, 1fr); }
+  .row2 > *, input, select, .strip > *, .actions button { min-width: 0; }
+  .status, .desc { overflow-wrap: anywhere; }
+  .actions button { padding: 10px 6px; min-height: 42px; }
+}
+@media (max-width: 480px) {
+  .strip { gap: 4px; }
+  .keys { flex-wrap: wrap; gap: 4px; }
+  .actions { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
@@ -97,19 +111,19 @@ _STUDIO_HTML = r"""<!doctype html>
     <div class="tlist" id="tlist"></div>
     <h2>Scenes</h2>
     <div class="row2">
-      <div class="control"><label><span>Scene A</span></label><select id="scene_a"></select></div>
-      <div class="control"><label><span>Scene B</span></label><select id="scene_b"></select></div>
+      <div class="control"><label for="scene_a"><span>Scene A</span></label><select id="scene_a"></select></div>
+      <div class="control"><label for="scene_b"><span>Scene B</span></label><select id="scene_b"></select></div>
     </div>
     <h2>Parameters</h2>
-    <div class="control"><label><span>Easing</span></label><select id="easing"></select></div>
-    <div class="control"><label><span>Direction</span></label><select id="direction"></select></div>
-    <div class="control"><label><span>Seed</span><strong id="v_seed">7</strong></label>
+    <div class="control"><label for="easing"><span>Easing</span></label><select id="easing"></select></div>
+    <div class="control"><label for="direction"><span>Direction</span></label><select id="direction"></select></div>
+    <div class="control"><label for="seed"><span>Seed</span><strong id="v_seed">7</strong></label>
       <input id="seed" type="range" min="0" max="999" step="1" value="7" /></div>
     <div class="row2">
-      <div class="control"><label><span>Duration (s)</span></label><input id="duration" type="number" min="0.2" max="10" step="0.1" value="1.2" /></div>
-      <div class="control"><label><span>FPS</span></label><select id="fps"><option>24</option><option selected>30</option><option>60</option></select></div>
+      <div class="control"><label for="duration"><span>Duration (s)</span></label><input id="duration" type="number" min="0.2" max="10" step="0.1" value="1.2" /></div>
+      <div class="control"><label for="fps"><span>FPS</span></label><select id="fps"><option>24</option><option selected>30</option><option>60</option></select></div>
     </div>
-    <div class="control"><label><span>Export resolution</span></label><select id="resolution">
+    <div class="control"><label for="resolution"><span>Export resolution</span></label><select id="resolution">
       <option value="1280x720" selected>1280 × 720 (HD)</option>
       <option value="1920x1080">1920 × 1080 (Full HD)</option>
       <option value="854x480">854 × 480</option>
@@ -126,7 +140,7 @@ _STUDIO_HTML = r"""<!doctype html>
         <button id="m_matte">Alpha luma matte</button>
       </div>
       <div class="top"><span>Scrub</span><strong id="v_t" style="color:var(--text)">0.50</strong></div>
-      <input id="t" type="range" min="0" max="1" step="0.005" value="0.5" />
+      <input id="t" aria-label="Transition position" type="range" min="0" max="1" step="0.005" value="0.5" />
       <div class="keys" id="keys"></div>
       <div class="strip" id="strip"></div>
       <div class="actions">
