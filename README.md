@@ -147,3 +147,15 @@ For MP4, GIF and alpha WebM transitions, choose a regular file in a writable dir
 Directory exports such as PNG sequences and matte frames still write one frame at a time.
 
 Covered entry points include `render_to_file`. Run `python -m pytest -q tests/test_output_commit.py` to exercise interrupted and successful writes.
+
+## Replacing a PNG or matte sequence
+
+Use a dedicated folder for each sequence. All frames are written in a staging
+directory on the same filesystem. A new folder appears when rendering completes.
+In an existing folder, new frames replace matching names one by one, with
+backups for rollback after ordinary write errors. Extra numbered frames from
+a longer previous render cause an error. Choose a fresh folder in that case.
+
+Keep free space for the new sequence and backups. Avoid concurrent writers
+and wait for the command to finish before reading the folder. Replacement in
+an existing folder cannot protect against power loss or a second disk failure.

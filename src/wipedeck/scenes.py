@@ -24,7 +24,7 @@ _SERIF = [
 def font(size: int, serif: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for path in _SERIF if serif else _SANS:
         try:
-            return ImageFont.truetype(path, size)
+            return ImageFont.truetype(path, max(1, size))
         except OSError:
             continue
     return ImageFont.load_default()
@@ -238,7 +238,7 @@ def forest(h: int, w: int, seed: int = 45) -> np.ndarray:
         trees = np.ones(w, np.float32)
         px = 0
         while px < w:
-            tw = int(rng.integers(int(w * 0.018), int(w * 0.045))) + 2
+            tw = int(rng.integers(int(w * 0.018), max(1, int(w * 0.045)))) + 2
             th = float(rng.uniform(0.16, 0.30))
             cx = px + tw / 2
             for xx in range(px, min(w, px + tw)):

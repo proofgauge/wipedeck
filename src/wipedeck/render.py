@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -118,7 +119,7 @@ class RenderSpec:
             raise ValueError(f"unknown easing {self.easing!r}; choose from {', '.join(EASINGS)}")
         if self.direction not in DIRECTIONS:
             raise ValueError(f"unknown direction {self.direction!r}; choose from {', '.join(DIRECTIONS)}")
-        if self.duration <= 0 or self.fps <= 0:
+        if not all(math.isfinite(value) and value > 0 for value in (self.duration, self.fps)):
             raise ValueError("duration and fps must be positive")
         if self.width < 16 or self.height < 16:
             raise ValueError("resolution must be at least 16x16")
@@ -199,6 +200,49 @@ def _write_png_sequence(frames: Iterator[np.ndarray], out_dir: Path, rgba: bool 
     return count
 
 
+def _deliver_sequence(spec: RenderSpec, output: Path, matte: bool) -> int:
+    """Stage all frames, then roll back replacements on a failed publish."""
+    if output.is_symlink() or (output.exists() and not output.is_dir()):
+        raise ValueError("Choose a regular directory for the frame sequence")
+    expected = {f"frame_{i:05d}.png" for i in range(spec.frame_count)}
+    if output.exists():
+        for path in output.glob("frame_*.png"):
+            if path.is_symlink() or not path.is_file() or path.name not in expected:
+                raise ValueError(f"Conflicting frame {path}. Choose a fresh output directory.")
+
+    with tempfile.TemporaryDirectory(prefix=".wipedeck-", dir=output.parent) as tmp:
+        pending = Path(tmp) / "new"
+        count = _write_png_sequence(iter_frames(spec, matte=matte), pending, rgba=matte)
+        if count != spec.frame_count:
+            raise RuntimeError(f"Expected {spec.frame_count} frames, rendered {count}")
+        if not output.exists():
+            pending.rename(output)
+            return count
+
+        old = Path(tmp) / "old"
+        old.mkdir()
+        replaced: list[Path] = []
+        try:
+            for name in sorted(expected):
+                dest = output / name
+                if dest.is_symlink():
+                    raise ValueError(f"Refusing to replace a linked frame: {dest}")
+                if dest.exists():
+                    shutil.copy2(dest, old / name)
+                    (pending / name).chmod(dest.stat().st_mode & 0o777)
+                (pending / name).replace(dest)
+                replaced.append(dest)
+        except BaseException:
+            for dest in reversed(replaced):
+                backup = old / dest.name
+                if backup.exists():
+                    backup.replace(dest)
+                else:
+                    dest.unlink(missing_ok=True)
+            raise
+        return count
+
+
 def _encode_mp4(seq_dir: Path, out: Path, fps: float) -> None:
     _require_ffmpeg()
     cmd = [
@@ -251,10 +295,8 @@ def render_to_file(spec: RenderSpec, output: str | Path, fmt: str | None = None)
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
     n = spec.frame_count
-    if fmt == "png-seq":
-        n = _write_png_sequence(iter_frames(spec), out)
-    elif fmt == "matte":
-        n = _write_png_sequence(iter_frames(spec, matte=True), out, rgba=True)
+    if fmt in {"png-seq", "matte"}:
+        n = _deliver_sequence(spec, out, matte=fmt == "matte")
     else:
         with staged_output(out) as encoded, tempfile.TemporaryDirectory(prefix="wipedeck-") as tmp:
             seq = Path(tmp)
