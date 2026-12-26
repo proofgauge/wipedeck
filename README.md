@@ -139,3 +139,11 @@ pytest
 ## License
 
 MIT License — Copyright (c) 2026 proofgauge.
+
+## Replacing an existing export
+
+For MP4, GIF and alpha WebM transitions, choose a regular file in a writable directory with enough room for a new copy. The exporter prepares the replacement beside the destination. It only replaces the previous file after a successful write and a nonempty result. Symlinks and directory destinations are rejected for these file outputs. A nonempty file can still contain invalid media.
+
+Directory exports such as PNG sequences and matte frames still write one frame at a time.
+
+Covered entry points include `render_to_file`. Run `python -m pytest -q tests/test_output_commit.py` to exercise interrupted and successful writes.

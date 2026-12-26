@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from wipedeck._output import staged_output
 from wipedeck.easing import EASINGS, get_easing
 from wipedeck.noise import cover_resize
 from wipedeck.scenes import SCENE_NAMES, render_scene
@@ -255,15 +256,15 @@ def render_to_file(spec: RenderSpec, output: str | Path, fmt: str | None = None)
     elif fmt == "matte":
         n = _write_png_sequence(iter_frames(spec, matte=True), out, rgba=True)
     else:
-        with tempfile.TemporaryDirectory(prefix="wipedeck-") as tmp:
+        with staged_output(out) as encoded, tempfile.TemporaryDirectory(prefix="wipedeck-") as tmp:
             seq = Path(tmp)
             _write_png_sequence(iter_frames(spec, matte=(fmt == "matte-webm")), seq, rgba=(fmt == "matte-webm"))
             if fmt == "mp4":
-                _encode_mp4(seq, out, spec.fps)
+                _encode_mp4(seq, encoded, spec.fps)
             elif fmt == "gif":
-                _encode_gif(seq, out, spec.fps)
+                _encode_gif(seq, encoded, spec.fps)
             else:
-                _encode_webm_alpha(seq, out, spec.fps)
+                _encode_webm_alpha(seq, encoded, spec.fps)
     return {
         "output": str(out),
         "format": fmt,
