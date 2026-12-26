@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 
 from wipedeck import __version__
@@ -133,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             print("scenes:     " + ", ".join(SCENE_NAMES))
             print("formats:    " + ", ".join(FORMATS))
             return 0
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"wipedeck: error: {exc}", file=sys.stderr)
         return 2
     return 1

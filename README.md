@@ -140,11 +140,47 @@ pytest
 
 MIT License — Copyright (c) 2026 proofgauge.
 
+## Using long video clips
+
+For a one-second transition at 24 fps, Wipedeck uses the last 24 frames of A
+and the first 24 frames of B after converting to the output frame rate.
+If either clip is short, A holds its first frame at the start and B holds
+its last frame at the end. The proof sheet shares one pair of prepared
+inputs across all 40 cells.
+
+Wipedeck scans A to count frames after rate conversion, then reads A again
+to extract the tail. This takes time on long videos but also handles
+variable frame rates. B only needs its opening frames. Errors beyond that
+part of B may go undetected. Use seekable local files and keep them
+unchanged during the render.
+
+Each input uses at most `width × height × 3 × frame_count` bytes of
+temporary RGB storage. For 24 frames at 1920 × 1080, allow about 285 MiB
+for two sources together, plus space for the output, staged PNGs and
+FFmpeg logs. `iter_frames` converts one pair at a time. Close the iterator
+if you stop early. `render_frames` still collects the returned images in
+memory. The demo writes frames incrementally and accepts 1 to 100 fps.
+
+In one Linux test, the Python process peaked at 73 MiB, down from
+2,505 MiB, for a 640 × 360 transition between two 12-second clips.
+All 24 output frames had identical RGB bytes. The FFmpeg child processes
+and temporary files are outside this measurement. Actual memory depends
+on the resolution, transition and platform.
+
+Run the following tests with FFmpeg on PATH to compare the windows with
+full decodes, check short and variable-rate clips, and exercise failures.
+
+```sh
+python -m pytest -q tests/test_video_windows.py tests/test_clip_outputs.py
+```
+
 ## Replacing an existing export
 
 For MP4, GIF and alpha WebM transitions, choose a regular file in a writable directory with enough room for a new copy. The exporter prepares the replacement beside the destination. It only replaces the previous file after a successful write and a nonempty result. Symlinks and directory destinations are rejected for these file outputs. A nonempty file can still contain invalid media.
 
-Directory exports such as PNG sequences and matte frames still write one frame at a time.
+The proof sheet and demo GIF also use a temporary file before replacing
+an existing output. Choose a destination separate from both sources.
+Rendering rejects an output, sheet or numbered frame that aliases an input.
 
 Covered entry points include `render_to_file`. Run `python -m pytest -q tests/test_output_commit.py` to exercise interrupted and successful writes.
 

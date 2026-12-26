@@ -7,7 +7,8 @@ import math
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,7 @@ import numpy as np
 from PIL import Image
 
 from wipedeck._output import staged_output
+from wipedeck._video import VideoFrames, video_frames
 from wipedeck.easing import EASINGS, get_easing
 from wipedeck.noise import cover_resize
 from wipedeck.scenes import SCENE_NAMES, render_scene
@@ -51,9 +53,12 @@ def probe_is_video(path: str | Path) -> bool:
 class Source:
     """A still image, a video clip, or a built-in procedural scene."""
 
-    def __init__(self, spec: str | None, h: int, w: int, fps: float, default_scene: str):
+    def __init__(
+        self, spec: str | None, h: int, w: int, fps: float, default_scene: str, *,
+        open_clip: Callable[[Path], VideoFrames] | None = None,
+    ):
         self.h, self.w, self.fps = h, w, fps
-        self.frames: list[np.ndarray] | None = None
+        self.frames: list[np.ndarray] | VideoFrames | None = None
         self.still: np.ndarray | None = None
         self.label = ""
         if spec is None or spec in SCENE_NAMES or spec.startswith("scene:"):
@@ -65,7 +70,7 @@ class Source:
         if not p.exists():
             raise FileNotFoundError(f"source not found: {spec} (built-in scenes: {', '.join(SCENE_NAMES)})")
         if probe_is_video(p):
-            self.frames = decode_video(p, h, w, fps)
+            self.frames = open_clip(p) if open_clip else decode_video(p, h, w, fps)
             self.label = p.name
         else:
             self.still = load_image(p, h, w)
@@ -82,19 +87,10 @@ class Source:
 
 
 def decode_video(path: Path, h: int, w: int, fps: float) -> list[np.ndarray]:
-    """Decode a clip to RGB frames at ``fps``, scaled/cropped to cover ``w`` x ``h``."""
+    """Explicitly load all frames. Rendering uses bounded windows instead."""
     _require_ffmpeg()
-    vf = f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}"
-    cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-    proc = subprocess.run(cmd, capture_output=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg could not decode {path}: {proc.stderr.decode(errors='replace')[:400]}")
-    buf = np.frombuffer(proc.stdout, dtype=np.uint8)
-    n = buf.size // (h * w * 3)
-    if n == 0:
-        raise RuntimeError(f"no frames decoded from {path}")
-    arr = buf[: n * h * w * 3].reshape(n, h, w, 3).astype(np.float32) / 255.0
-    return [arr[i] for i in range(n)]
+    with video_frames(path, h, w, fps) as frames:
+        return [frames[i] for i in range(len(frames))]
 
 
 @dataclass
@@ -131,35 +127,44 @@ class RenderSpec:
         return max(2, round(self.duration * self.fps))
 
 
-def _resolve(spec: RenderSpec) -> tuple[Source, Source]:
-    a = spec.source_a if spec.source_a is not None else f"scene:{spec.scene_a}"
-    b = spec.source_b if spec.source_b is not None else f"scene:{spec.scene_b}"
-    return (
-        Source(a, spec.height, spec.width, spec.fps, spec.scene_a),
-        Source(b, spec.height, spec.width, spec.fps, spec.scene_b),
-    )
+@contextmanager
+def _resolve(spec: RenderSpec) -> Iterator[tuple[Source, Source]]:
+    with ExitStack() as stack:
+        def source(path: str | None, scene: str, *, tail: bool) -> Source:
+            def open_clip(p: Path) -> VideoFrames:
+                _require_ffmpeg()
+                return stack.enter_context(video_frames(
+                    p, spec.height, spec.width, spec.fps, spec.frame_count, tail=tail,
+                ))
+
+            return Source(path, spec.height, spec.width, spec.fps, scene, open_clip=open_clip)
+
+        yield (
+            source(spec.source_a, spec.scene_a, tail=True),
+            source(spec.source_b, spec.scene_b, tail=False),
+        )
 
 
 def iter_frames(spec: RenderSpec, matte: bool = False) -> Iterator[np.ndarray]:
     """Yield transition frames (float RGB, or float matte when ``matte``)."""
     spec.validate()
-    src_a, src_b = _resolve(spec)
-    n = spec.frame_count
-    ease = get_easing(spec.easing)
-    fn = TRANSITIONS[spec.transition]
-    ctx = TransitionContext(seed=spec.seed, direction=spec.direction)
-    for i in range(n):
-        raw = i / (n - 1)
-        ctx.raw = raw
-        fa = src_a.frame(n - 1 - i, from_end=False) if src_a.frames is not None else src_a.frame(i)
-        fb = src_b.frame(i, from_end=True)
-        p = float(np.clip(ease(raw), 0.0, 1.0))
-        rgb, m = fn(fa, fb, p, ctx)
-        if i == 0:
-            rgb, m = fa, np.zeros(fa.shape[:2], np.float32)
-        elif i == n - 1:
-            rgb, m = fb, np.ones(fb.shape[:2], np.float32)
-        yield m if matte else rgb
+    with _resolve(spec) as (src_a, src_b):
+        n = spec.frame_count
+        ease = get_easing(spec.easing)
+        fn = TRANSITIONS[spec.transition]
+        ctx = TransitionContext(seed=spec.seed, direction=spec.direction)
+        for i in range(n):
+            raw = i / (n - 1)
+            ctx.raw = raw
+            fa = src_a.frame(n - 1 - i)
+            fb = src_b.frame(i, from_end=True)
+            p = float(np.clip(ease(raw), 0.0, 1.0))
+            rgb, m = fn(fa, fb, p, ctx)
+            if i == 0:
+                rgb, m = fa, np.zeros(fa.shape[:2], np.float32)
+            elif i == n - 1:
+                rgb, m = fb, np.ones(fb.shape[:2], np.float32)
+            yield m if matte else rgb
 
 
 def render_frames(spec: RenderSpec) -> list[np.ndarray]:
@@ -169,11 +174,16 @@ def render_frames(spec: RenderSpec) -> list[np.ndarray]:
 def render_frame_at(spec: RenderSpec, t: float) -> tuple[np.ndarray, np.ndarray]:
     """Render a single frame at normalised time ``t`` in [0, 1]; returns (rgb, matte)."""
     spec.validate()
-    src_a, src_b = _resolve(spec)
+    with _resolve(spec) as sources:
+        return _sample(spec, t, *sources)
+
+
+def _sample(spec: RenderSpec, t: float, src_a: Source, src_b: Source) -> tuple[np.ndarray, np.ndarray]:
+    """Sample an already opened pair, reusable across the proof sheet."""
     n = spec.frame_count
     i = round(float(np.clip(t, 0, 1)) * (n - 1))
     raw = i / (n - 1)
-    fa = src_a.frame(n - 1 - i) if src_a.frames is not None else src_a.frame(i)
+    fa = src_a.frame(n - 1 - i)
     fb = src_b.frame(i, from_end=True)
     if i == 0:
         return fa, np.zeros(fa.shape[:2], np.float32)
@@ -200,6 +210,16 @@ def _write_png_sequence(frames: Iterator[np.ndarray], out_dir: Path, rgba: bool 
     return count
 
 
+def _protect_sources(output: Path, *sources: str | None) -> None:
+    if not output.exists():
+        return
+    for source in sources:
+        if source is None or source in SCENE_NAMES or source.startswith("scene:"):
+            continue
+        if Path(source).is_file() and output.samefile(source):
+            raise ValueError(f"Output would replace an input. Choose a separate path: {output}")
+
+
 def _deliver_sequence(spec: RenderSpec, output: Path, matte: bool) -> int:
     """Stage all frames, then roll back replacements on a failed publish."""
     if output.is_symlink() or (output.exists() and not output.is_dir()):
@@ -209,6 +229,7 @@ def _deliver_sequence(spec: RenderSpec, output: Path, matte: bool) -> int:
         for path in output.glob("frame_*.png"):
             if path.is_symlink() or not path.is_file() or path.name not in expected:
                 raise ValueError(f"Conflicting frame {path}. Choose a fresh output directory.")
+            _protect_sources(path, spec.source_a, spec.source_b)
 
     with tempfile.TemporaryDirectory(prefix=".wipedeck-", dir=output.parent) as tmp:
         pending = Path(tmp) / "new"
@@ -298,6 +319,7 @@ def render_to_file(spec: RenderSpec, output: str | Path, fmt: str | None = None)
     if fmt in {"png-seq", "matte"}:
         n = _deliver_sequence(spec, out, matte=fmt == "matte")
     else:
+        _protect_sources(out, spec.source_a, spec.source_b)
         with staged_output(out) as encoded, tempfile.TemporaryDirectory(prefix="wipedeck-") as tmp:
             seq = Path(tmp)
             _write_png_sequence(iter_frames(spec, matte=(fmt == "matte-webm")), seq, rgba=(fmt == "matte-webm"))

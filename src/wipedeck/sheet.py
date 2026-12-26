@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
+import tempfile
+from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
 
+from wipedeck._output import staged_output
 from wipedeck.easing import get_easing
-from wipedeck.render import RenderSpec, render_frame_at, to_uint8
-from wipedeck.scenes import font
-from wipedeck.transitions import TRANSITION_INFO, TRANSITIONS
+from wipedeck.render import (
+    RenderSpec,
+    _encode_gif,
+    _protect_sources,
+    _resolve,
+    _sample,
+    _write_png_sequence,
+    to_uint8,
+)
+from wipedeck.scenes import font, render_scene
+from wipedeck.transitions import TRANSITION_INFO, TRANSITIONS, TransitionContext
 
 KEYFRAMES = (0.0, 0.25, 0.5, 0.75, 1.0)
 
@@ -43,7 +55,8 @@ def build_proof_sheet(
     cell_width: int = 320,
 ) -> Path:
     """Render the 8-row keyframe filmstrip and save it as PNG."""
-    get_easing(easing)
+    out = Path(output)
+    _protect_sources(out, source_a, source_b)
     cw = cell_width
     ch = round(cw * 9 / 16)
     label_w = 300
@@ -107,33 +120,38 @@ def build_proof_sheet(
         for k, ln in enumerate(lines[:3]):
             d.text((pad + 6, ly + 58 + k * 19), ln, font=f_desc, fill=MUTED)
 
-        spec = RenderSpec(
-            transition=name,
-            source_a=source_a,
-            source_b=source_b,
-            scene_a=scene_a,
-            scene_b=scene_b,
-            width=cw * 2,
-            height=ch * 2,
-            easing=easing,
-            direction=direction,
-            seed=seed,
-            duration=1.0,
-            fps=40,
-        )
-        for j, t in enumerate(KEYFRAMES):
-            rgb, _ = render_frame_at(spec, t)
-            tile = Image.fromarray(to_uint8(rgb), "RGB").resize((cw, ch), Image.Resampling.LANCZOS)
-            x = x_start + j * (cw + gap)
-            canvas.paste(tile, (x, y))
-            d.rectangle([x, y, x + cw - 1, y + ch - 1], outline=(60, 66, 82), width=1)
         y += ch + row_gap
+
+    # All rows use the same geometry and time base. Prepare each clip once.
+    spec = RenderSpec(
+        source_a=source_a,
+        source_b=source_b,
+        scene_a=scene_a,
+        scene_b=scene_b,
+        width=cw * 2,
+        height=ch * 2,
+        easing=easing,
+        direction=direction,
+        seed=seed,
+        duration=1.0,
+        fps=40,
+    )
+    spec.validate()
+    with _resolve(spec) as sources:
+        for i, name in enumerate(names):
+            row = replace(spec, transition=name)
+            y = header_h + col_head_h + i * (ch + row_gap)
+            for j, t in enumerate(KEYFRAMES):
+                rgb, _ = _sample(row, t, *sources)
+                tile = Image.fromarray(to_uint8(rgb)).resize((cw, ch), Image.Resampling.LANCZOS)
+                x = x_start + j * (cw + gap)
+                canvas.paste(tile, (x, y))
+                d.rectangle([x, y, x + cw - 1, y + ch - 1], outline=(60, 66, 82), width=1)
 
     foot = "wipedeck  ·  procedural CPU transitions  ·  MP4 / GIF / PNG sequence / alpha luma matte"
     d.text((pad, height - pad - 10), foot, font=font(14), fill=(110, 116, 130))
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out, optimize=True)
+    with staged_output(out) as pending:
+        canvas.save(pending, optimize=True)
     return out
 
 
@@ -148,43 +166,34 @@ def build_demo_gif(
     seed: int = 7,
 ) -> Path:
     """Animated montage cycling through all eight transitions."""
-    import subprocess
-    import tempfile
+    if not 1 <= fps <= 100:
+        raise ValueError("GIF frame rate must be between 1 and 100 fps")
+    if transition_frames < 2 or hold_frames < 0 or (transition_frames == 2 and not hold_frames):
+        raise ValueError("Choose nonnegative holds and enough transition frames for a nonempty GIF")
 
-    from wipedeck.render import _encode_gif
+    def frames() -> Iterator[np.ndarray]:
+        pairs = [("coast", "city"), ("city", "desert"), ("desert", "forest"), ("forest", "coast")]
+        ease = get_easing("ease-in-out")
+        for k, name in enumerate(TRANSITIONS):
+            sa, sb = pairs[k % len(pairs)]
+            a = render_scene(sa, height, width)
+            b = render_scene(sb, height, width)
+            ctx = TransitionContext(seed=seed, direction="left" if k % 2 == 0 else "right")
+            for _ in range(hold_frames):
+                yield a
+            for i in range(1, transition_frames - 1):
+                raw = i / (transition_frames - 1)
+                ctx.raw = raw
+                rgb, _ = TRANSITIONS[name](a, b, float(ease(raw)), ctx)
+                yield _label(rgb, name, k)
+        for _ in range(hold_frames):
+            yield b
 
-    pairs = [("coast", "city"), ("city", "desert"), ("desert", "forest"), ("forest", "coast")]
-    frames: list[np.ndarray] = []
-    names = list(TRANSITIONS)
-    ease = get_easing("ease-in-out")
-    for k, name in enumerate(names):
-        sa, sb = pairs[k % len(pairs)]
-        spec = RenderSpec(transition=name, scene_a=sa, scene_b=sb, width=width, height=height, seed=seed)
-        from wipedeck.scenes import render_scene
-
-        a = render_scene(sa, height, width)
-        b = render_scene(sb, height, width)
-        from wipedeck.transitions import TransitionContext
-
-        ctx = TransitionContext(seed=seed, direction="left" if k % 2 == 0 else "right")
-        frames.extend([a] * hold_frames)
-        for i in range(1, transition_frames - 1):
-            raw = i / (transition_frames - 1)
-            ctx.raw = raw
-            rgb, _ = TRANSITIONS[name](a, b, float(ease(raw)), ctx)
-            frames.append(_label(rgb, name, k))
-        del spec
-    from wipedeck.scenes import render_scene
-
-    frames.extend([render_scene(pairs[(len(names) - 1) % len(pairs)][1], height, width)] * hold_frames)
     out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="wipedeck-gif-") as tmp:
+    with staged_output(out) as pending, tempfile.TemporaryDirectory(prefix="wipedeck-gif-") as tmp:
         seq = Path(tmp)
-        for i, f in enumerate(frames):
-            Image.fromarray(to_uint8(f), "RGB").save(seq / f"frame_{i:05d}.png")
-        _encode_gif(seq, out, fps)
-    del subprocess
+        _write_png_sequence(frames(), seq)
+        _encode_gif(seq, pending, fps)
     return out
 
 
