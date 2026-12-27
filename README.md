@@ -161,6 +161,13 @@ duration and FPS. For a six-frame transition the halfway key selects
 frame 2, counting from zero. Exact ties use the even index. Playback can
 skip samples while the CPU is busy. Scrub to inspect a specific position.
 
+Studio loads one thumbnail at a time and gives the main preview priority.
+Changing settings drops the remaining thumbnails from the previous view.
+An image that is already rendering can finish, but it cannot replace a
+thumbnail in the new strip. The preview server reuses at most two built-in
+backgrounds at their current preview dimensions. Switching scenes or
+dimensions replaces unused backgrounds. Exports render independently.
+
 Studio keeps the long edge of previews and GIFs at most 960 pixels. For
 example, selecting 1080 × 1920 produces a 540 × 960 preview and GIF,
 with 180 × 320 thumbnails. MP4, alpha WebM and zipped PNG frames use the

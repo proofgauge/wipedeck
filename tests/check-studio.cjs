@@ -1,8 +1,9 @@
 // Run against an already started local Studio. Playwright is a test-only dependency.
 const assert = require("node:assert/strict");
+const { readFile } = require("node:fs/promises");
 const { chromium, firefox, webkit } = require("playwright");
 
-async function checkPortrait(page) {
+async function checkPortrait(page, strip) {
   await page.setViewportSize({width: 1280, height: 800});
   await page.locator(".tbtn", {hasText: "split-curtain"}).click();
   await page.selectOption("#easing", "linear");
@@ -11,6 +12,17 @@ async function checkPortrait(page) {
   await page.selectOption("#resolution", "1080x1920");
   await page.click("#m_matte");
   await page.locator("#keys button").nth(1).click();
+  // While the first thumbnail is pending, the main preview must still follow
+  // the current settings. No other thumbnail should enter the render queue.
+  await page.waitForFunction(() => {
+    const img = document.getElementById("preview");
+    if (!img.naturalWidth) return false;
+    const q = new URL(img.src).searchParams;
+    return q.get("resolution") === "1080x1920" && q.get("matte") === "1" &&
+      Number(q.get("t")) === 0.25;
+  }, null, {timeout: 90000});
+  assert.equal(strip.requests, 1);
+  strip.release();
   await page.waitForFunction(() => {
     const ready = (img, t) => {
       if (!img?.complete || !img.naturalWidth) return false;
@@ -24,6 +36,7 @@ async function checkPortrait(page) {
     return ready(document.getElementById("preview"), 0.25) &&
       strip.length === 5 && strip.every((img, i) => ready(img, i / 4));
   }, null, {timeout: 90000});
+  assert.equal(strip.requests, 6, "One old tile and five current tiles");
   const result = await page.evaluate(() => {
     const preview = document.getElementById("preview");
     const canvas = document.createElement("canvas");
@@ -44,10 +57,14 @@ async function checkPortrait(page) {
 
   const response = page.waitForResponse(res => new URL(res.url()).pathname === "/api/export",
     {timeout: 120000});
+  const download = page.waitForEvent("download", {timeout: 120000});
   await page.click("#exp_gif");
   const exported = await response;
   assert.equal(exported.status(), 200);
-  const gif = await exported.body();
+  const file = await download;
+  assert.equal(file.suggestedFilename(), "wipedeck-split-curtain.gif");
+  const gif = await readFile(await file.path());
+  assert.equal(gif.length, Number(exported.headers()["content-length"]));
   assert.match(gif.toString("ascii", 0, 6), /^GIF8[79]a$/);
   assert.deepEqual([gif.readUInt16LE(6), gif.readUInt16LE(8)], result.preview.slice(0, 2));
 }
@@ -67,8 +84,24 @@ async function main() {
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route =>
       new URL(route.request().url()).origin === root.origin ? route.continue() : route.abort());
-    await page.goto(root.href, {waitUntil:"domcontentloaded"});
-    await page.waitForLoadState("networkidle", {timeout:12000}).catch(() => {});
+    const strip = {requests: 0};
+    const release = new Promise(resolve => { strip.release = resolve; });
+    const thumbnail = url => url.origin === root.origin && url.pathname === "/api/frame" &&
+      url.searchParams.get("small") === "1";
+    await page.route(thumbnail, async route => {
+      strip.requests++;
+      if (strip.requests === 1) {
+        const response = await route.fetch({timeout: 90000});
+        await release;
+        await route.fulfill({ response });
+      } else {
+        await route.continue();
+      }
+    });
+    await Promise.all([
+      page.waitForRequest(req => thumbnail(new URL(req.url())), {timeout: 90000}),
+      page.goto(root.href, {waitUntil:"domcontentloaded"}),
+    ]);
     for (const width of [1280, 900, 800, 768, 420, 390, 360, 320]) {
       await page.setViewportSize({width, height: 800});
       await page.evaluate(() => new Promise(resolve =>
@@ -100,7 +133,7 @@ async function main() {
     assert.ok(schemes.length > 0, "Expected a native menu");
     assert.ok(schemes.every(s => s.split(" ").includes("dark")),
       "Use a dark native menu background with the light Studio text");
-    await checkPortrait(page);
+    await checkPortrait(page, strip);
     assert.deepEqual(errors, []);
     console.log("Studio passed at eight widths with a portrait preview and GIF in " + engine);
   } finally {

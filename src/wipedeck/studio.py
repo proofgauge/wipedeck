@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 
 from wipedeck.easing import EASINGS
-from wipedeck.render import RenderSpec, render_frame_at, render_to_file, to_uint8
+from wipedeck.render import RenderSpec, Source, _sample, render_frame_at, render_to_file, to_uint8
 from wipedeck.scenes import SCENE_NAMES
 from wipedeck.transitions import DIRECTIONS, TRANSITION_INFO
 
@@ -185,6 +185,7 @@ function refresh() {
     if (event.type === "error") {
       if (S.playing) togglePlay();
       $("status").textContent = "Preview failed. Check your settings and try again.";
+      loadNextTile();
       return;
     }
     img.id = "preview";
@@ -192,23 +193,54 @@ function refresh() {
     $("preview").replaceWith(img);
     $("hud_name").textContent = S.transition;
     $("hud_t").textContent = "t = " + S.t.toFixed(2);
+    loadNextTile();
   };
   img.src = "/api/frame?" + params().toString();
 }
-let stripTimer = null;
+const tiles = [];
+let stripTimer = null, activeTile = null;
+function loadNextTile() {
+  // The server renders under a single lock. Leave the full preview ahead
+  // of the strip and never queue five more requests on every adjustment.
+  if (loading || activeTile || !tiles.length) return;
+  const {slot, url} = tiles.shift();
+  const img = new Image();
+  activeTile = img;
+  img.onload = img.onerror = event => {
+    img.onload = img.onerror = null;
+    activeTile = null;
+    // A setting change removes the old slots while a tile is in flight.
+    if (slot.isConnected) {
+      if (event.type === "load") {
+        img.alt = slot.alt;
+        img.onclick = slot.onclick;
+        slot.replaceWith(img);
+      } else {
+        slot.alt = "Preview unavailable";
+      }
+    }
+    loadNextTile();
+  };
+  img.src = url;
+}
 function refreshStrip() {
   clearTimeout(stripTimer);
+  tiles.length = 0;
+  const strip = $("strip");
+  strip.replaceChildren();
   stripTimer = setTimeout(() => {
     if (!$("duration").validity.valid) return;
-    const strip = $("strip"); strip.innerHTML = "";
     [0, 0.25, 0.5, 0.75, 1].forEach((t) => {
       const q = params(); q.set("t", t.toFixed(2)); q.set("small", "1");
       const fig = document.createElement("figure");
-      const im = document.createElement("img"); im.src = "/api/frame?" + q.toString();
+      const im = document.createElement("img");
+      im.alt = "Preview at " + t.toFixed(2);
       im.onclick = () => { S.t = t; $("t").value = t; refresh(); };
       const cap = document.createElement("figcaption"); cap.textContent = "t = " + t.toFixed(2);
       fig.appendChild(im); fig.appendChild(cap); strip.appendChild(fig);
+      tiles.push({slot: im, url: "/api/frame?" + q.toString()});
     });
+    loadNextTile();
   }, 120);
 }
 function changed() { refresh(); refreshStrip(); }
@@ -323,9 +355,35 @@ def _spec_from(q: dict, *, preview: bool = True) -> tuple[RenderSpec, float, boo
     return spec, t, one("matte", "0") == "1", one("small", "0") == "1"
 
 
-def render_preview_png(q: dict) -> bytes:
+class _PreviewScenes:
+    """One server's current built-in stills, accessed under its render lock."""
+
+    def __init__(self) -> None:
+        self._sources: dict[tuple[str, int, int], Source] = {}
+
+    def pair(self, spec: RenderSpec) -> tuple[Source, Source]:
+        # Built-ins depend only on name and effective preview dimensions.
+        # Evict first so replacing a pair never retains four full images.
+        a = (spec.scene_a, spec.height, spec.width)
+        b = (spec.scene_b, spec.height, spec.width)
+        for key in self._sources.keys() - {a, b}:
+            del self._sources[key]
+        for key in (a, b):
+            if key not in self._sources:
+                name, height, width = key
+                source = Source(None, height, width, spec.fps, name)
+                assert source.still is not None
+                source.still.setflags(write=False)
+                self._sources[key] = source
+        return self._sources[a], self._sources[b]
+
+
+def render_preview_png(q: dict, *, _scenes: _PreviewScenes | None = None) -> bytes:
     spec, t, matte, small = _spec_from(q)
-    rgb, m = render_frame_at(spec, t)
+    if _scenes is None:
+        rgb, m = render_frame_at(spec, t)
+    else:
+        rgb, m = _sample(spec, t, *_scenes.pair(spec))
     if matte:
         g = to_uint8(m)
         img = Image.fromarray(np.dstack([g, g, g]), "RGB")
@@ -376,6 +434,7 @@ def export_bytes(body: dict) -> tuple[bytes, str, str]:
 
 def create_studio_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     lock = threading.Lock()
+    scenes = _PreviewScenes()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "wipedeck-studio/1.0"
@@ -402,7 +461,7 @@ def create_studio_server(host: str = "127.0.0.1", port: int = 8765) -> Threading
                     self._send(json.dumps(meta()).encode(), "application/json")
                 elif url.path == "/api/frame":
                     with lock:
-                        png = render_preview_png(parse_qs(url.query))
+                        png = render_preview_png(parse_qs(url.query), _scenes=scenes)
                     self._send(png, "image/png")
                 else:
                     self._send(b"not found", "text/plain", HTTPStatus.NOT_FOUND)
