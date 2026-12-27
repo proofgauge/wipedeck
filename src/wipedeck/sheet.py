@@ -14,6 +14,7 @@ from wipedeck._output import staged_output
 from wipedeck.easing import get_easing
 from wipedeck.render import (
     RenderSpec,
+    _check_output_suffix,
     _encode_gif,
     _protect_sources,
     _resolve,
@@ -190,6 +191,7 @@ def build_demo_gif(
             yield b
 
     out = Path(output)
+    _check_output_suffix(out, "gif")
     with staged_output(out) as pending, tempfile.TemporaryDirectory(prefix="wipedeck-gif-") as tmp:
         seq = Path(tmp)
         _write_png_sequence(frames(), seq)

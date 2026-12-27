@@ -1,12 +1,66 @@
 // Run against an already started local Studio. Playwright is a test-only dependency.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, firefox, webkit } = require("playwright");
+
+async function checkPortrait(page) {
+  await page.setViewportSize({width: 1280, height: 800});
+  await page.locator(".tbtn", {hasText: "split-curtain"}).click();
+  await page.selectOption("#easing", "linear");
+  await page.fill("#duration", "0.3");
+  await page.selectOption("#fps", "24");
+  await page.selectOption("#resolution", "1080x1920");
+  await page.click("#m_matte");
+  await page.locator("#keys button").nth(1).click();
+  await page.waitForFunction(() => {
+    const ready = (img, t) => {
+      if (!img?.complete || !img.naturalWidth) return false;
+      const q = new URL(img.src).searchParams;
+      return q.get("resolution") === "1080x1920" && q.get("fps") === "24" &&
+        q.get("duration") === "0.3" && q.get("matte") === "1" &&
+        q.get("transition") === "split-curtain" && q.get("easing") === "linear" &&
+        Number(q.get("t")) === t;
+    };
+    const strip = Array.from(document.querySelectorAll("#strip img"));
+    return ready(document.getElementById("preview"), 0.25) &&
+      strip.length === 5 && strip.every((img, i) => ready(img, i / 4));
+  }, null, {timeout: 90000});
+  const result = await page.evaluate(() => {
+    const preview = document.getElementById("preview");
+    const canvas = document.createElement("canvas");
+    canvas.width = preview.naturalWidth;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(preview, 0, -Math.floor(preview.naturalHeight / 2));
+    const pixels = ctx.getImageData(0, 0, canvas.width, 1).data;
+    let revealed = 0;
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 127) revealed++;
+    const size = img => [img.naturalWidth, img.naturalHeight, getComputedStyle(img).objectFit];
+    return {preview: size(preview), strip: Array.from(document.querySelectorAll("#strip img"), size), revealed};
+  });
+  assert.deepEqual(result.preview, [540, 960, "contain"]);
+  for (const tile of result.strip) assert.deepEqual(tile, [180, 320, "contain"]);
+  // Seven frames. At t=0.25 the nearest frame is index 2, one third open.
+  assert.equal(result.revealed, 186, "Unexpected split-curtain matte at the second key");
+
+  const response = page.waitForResponse(res => new URL(res.url()).pathname === "/api/export",
+    {timeout: 120000});
+  await page.click("#exp_gif");
+  const exported = await response;
+  assert.equal(exported.status(), 200);
+  const gif = await exported.body();
+  assert.match(gif.toString("ascii", 0, 6), /^GIF8[79]a$/);
+  assert.deepEqual([gif.readUInt16LE(6), gif.readUInt16LE(8)], result.preview.slice(0, 2));
+}
 
 async function main() {
   const root = new URL(process.argv[2]);
   assert.equal(root.protocol, "http:");
   assert.equal(root.hostname, "127.0.0.1");
-  const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
+  const engine = process.env.STUDIO_BROWSER || "chromium";
+  const engines = {chromium, firefox, webkit};
+  assert.ok(Object.hasOwn(engines, engine), "Use chromium, firefox or webkit");
+  const options = engine === "chromium" ? {executablePath: process.env.CHROMIUM_PATH} : {};
+  const browser = await engines[engine].launch(options);
   try {
     const page = await browser.newPage();
     const errors = [];
@@ -46,7 +100,9 @@ async function main() {
     assert.ok(schemes.length > 0, "Expected a native menu");
     assert.ok(schemes.every(s => s.split(" ").includes("dark")),
       "Use a dark native menu background with the light Studio text");
-    console.log("Studio passed at eight widths");
+    await checkPortrait(page);
+    assert.deepEqual(errors, []);
+    console.log("Studio passed at eight widths with a portrait preview and GIF in " + engine);
   } finally {
     await browser.close();
   }

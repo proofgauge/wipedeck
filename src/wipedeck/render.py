@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from wipedeck._output import staged_output
 from wipedeck._video import VideoFrames, video_frames
@@ -25,6 +25,7 @@ from wipedeck.transitions import DIRECTIONS, TRANSITIONS, TransitionContext
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".gif"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 FORMATS = ("mp4", "gif", "png-seq", "matte", "matte-webm")
+FILE_EXTENSIONS = {"mp4": ".mp4", "gif": ".gif", "matte-webm": ".webm"}
 
 
 def ffmpeg_available() -> bool:
@@ -42,6 +43,8 @@ def to_uint8(img: np.ndarray) -> np.ndarray:
 
 def load_image(path: str | Path, h: int, w: int) -> np.ndarray:
     with Image.open(path) as im:
+        # Apply camera orientation before selecting the crop in display coordinates.
+        ImageOps.exif_transpose(im, in_place=True)
         arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
     return cover_resize(arr, w, h)
 
@@ -269,7 +272,7 @@ def _encode_mp4(seq_dir: Path, out: Path, fps: float) -> None:
     cmd = [
         "ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
         "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart", str(out),
+        "-movflags", "+faststart", "-f", "mp4", str(out),
     ]
     subprocess.run(cmd, check=True, capture_output=True)
 
@@ -279,7 +282,7 @@ def _encode_gif(seq_dir: Path, out: Path, fps: float) -> None:
     vf = ("split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];"
           "[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle")
     cmd = ["ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
-           "-vf", vf, "-loop", "0", str(out)]
+           "-vf", vf, "-loop", "0", "-f", "gif", str(out)]
     subprocess.run(cmd, check=True, capture_output=True)
 
 
@@ -287,7 +290,7 @@ def _encode_webm_alpha(seq_dir: Path, out: Path, fps: float) -> None:
     _require_ffmpeg()
     cmd = ["ffmpeg", "-v", "error", "-y", "-framerate", f"{fps}", "-i", str(seq_dir / "frame_%05d.png"),
            "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "24", "-auto-alt-ref", "0",
-           str(out)]
+           "-f", "webm", str(out)]
     subprocess.run(cmd, check=True, capture_output=True)
 
 
@@ -298,15 +301,18 @@ def infer_format(output: str | Path, fmt: str | None) -> str:
         return fmt
     p = Path(output)
     ext = p.suffix.lower()
-    if ext == ".mp4":
-        return "mp4"
-    if ext == ".gif":
-        return "gif"
-    if ext == ".webm":
-        return "matte-webm"
+    for name, suffix in FILE_EXTENSIONS.items():
+        if ext == suffix:
+            return name
     if ext == "":
         return "png-seq"
     raise ValueError(f"cannot infer format from {output!r}; pass --format")
+
+
+def _check_output_suffix(output: Path, fmt: str) -> None:
+    suffix = FILE_EXTENSIONS.get(fmt)
+    if suffix and output.suffix.lower() != suffix:
+        raise ValueError(f"{fmt} requires an output filename ending in {suffix}, got {output}")
 
 
 def render_to_file(spec: RenderSpec, output: str | Path, fmt: str | None = None) -> dict:
@@ -314,6 +320,7 @@ def render_to_file(spec: RenderSpec, output: str | Path, fmt: str | None = None)
     spec.validate()
     fmt = infer_format(output, fmt)
     out = Path(output)
+    _check_output_suffix(out, fmt)
     out.parent.mkdir(parents=True, exist_ok=True)
     n = spec.frame_count
     if fmt in {"png-seq", "matte"}:

@@ -93,9 +93,36 @@ wipedeck list
 | `--direction` | `left` | `left`, `right`, `up`, `down` |
 | `--seed` | `7` | controls organic patterns and glitch slices |
 
+### Choosing an output path
+
+With no `-o`, `render` writes `transition.mp4` by default. Choosing `-f gif`
+or `-f matte-webm` selects `transition.gif` or `transition.webm`. The two
+sequence formats use separate folders, `transition-png-seq/` and
+`transition-matte/`.
+
+When supplying a filename, use `.mp4` for MP4, `.gif` for GIF and `.webm`
+for VP9 alpha. Both the CLI and `render_to_file` reject conflicting file
+extensions before starting a render. This prevents an accidental MP4
+export from dropping the alpha channel. The demo also requires a `.gif`
+filename. For still images, camera rotation and mirroring from EXIF are
+applied in memory before scaling and centre cropping.
+
 ### Using the luma matte
 
 In the matte output, alpha (and luma) is `0` where Scene A shows and `1` where Scene B shows. Put Scene B on the track above Scene A and apply the matte as a luma/alpha track matte; the transition then runs on your own footage at full quality.
+
+Some VP9 decoders ignore WebM transparency. To inspect the actual alpha
+channel, try this six-frame example in an empty folder with an FFmpeg
+build that includes libvpx.
+
+```sh
+wipedeck render -t split-curtain -f matte-webm --duration 0.2 --fps 30 --resolution 320x180 --easing linear
+ffmpeg -v error -c:v libvpx-vp9 -i transition.webm -vf alphaextract alpha-%02d.png
+```
+
+The first mask should look black and the last white, with a growing white
+opening between them. Use the RGBA PNG sequence if an editor lacks VP9
+alpha support or you need lossless masks.
 
 ## Python API
 
@@ -128,6 +155,17 @@ render_to_file(spec, "curtain_matte/", "matte")
 - composite / alpha luma matte preview toggle, play button
 - scene, easing, direction, seed, duration, FPS and export resolution controls
 - one-click export of MP4, GIF, alpha matte WebM (VP9) and alpha matte PNG sequence (zip)
+
+The preview and the five keys sample the nearest frame at the chosen
+duration and FPS. For a six-frame transition the halfway key selects
+frame 2, counting from zero. Exact ties use the even index. Playback can
+skip samples while the CPU is busy. Scrub to inspect a specific position.
+
+Studio keeps the long edge of previews and GIFs at most 960 pixels. For
+example, selecting 1080 × 1920 produces a 540 × 960 preview and GIF,
+with 180 × 320 thumbnails. MP4, alpha WebM and zipped PNG frames use the
+selected 1080 × 1920 size. Procedural detail and grain may vary with
+resolution. The CLI uses the requested size for GIFs as well.
 
 ## Development
 
@@ -203,9 +241,15 @@ The Studio adapts its controls and preview to narrow windows. Resizing the page 
 To check the layout locally, start `wipedeck studio` on the loopback address.
 With Node.js, Playwright and Chromium installed, run the command below in a
 second terminal. Set `STUDIO_URL` to the local URL printed by Studio.
-The test checks the actual page at eight widths from 320 to 1280 pixels.
+The test checks the actual page at eight widths from 320 to 1280 pixels,
+scrubs a portrait split curtain, reads the mask and verifies the GIF size.
+Set `STUDIO_BROWSER` to `chromium` (default), `firefox` or `webkit` with
+the corresponding Playwright browser installed.
 Playwright is only needed for this test.
 
 ```sh
 node tests/check-studio.cjs "$STUDIO_URL"
 ```
+
+For the file and preview regression checks, run
+`python -m pytest -q tests/test_editor_exports.py` with FFmpeg on PATH.

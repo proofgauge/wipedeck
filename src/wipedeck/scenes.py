@@ -87,7 +87,8 @@ def _vignette(img: np.ndarray, strength: float) -> np.ndarray:
 def _caption(img: np.ndarray, kicker: str, title: str, sub: str, accent: tuple[int, int, int]) -> np.ndarray:
     h, w = img.shape[:2]
     pil = Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB").convert("RGBA")
-    s = h / 720.0
+    # Keep the complete lower third inside portrait and square compositions.
+    s = min(h / 720.0, w / 1280.0)
     x0 = int(w * 0.065)
     y0 = int(h * 0.70)
     grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
