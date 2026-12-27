@@ -24,7 +24,7 @@ _SERIF = [
 def font(size: int, serif: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for path in _SERIF if serif else _SANS:
         try:
-            return ImageFont.truetype(path, size)
+            return ImageFont.truetype(path, max(1, size))
         except OSError:
             continue
     return ImageFont.load_default()
@@ -87,7 +87,8 @@ def _vignette(img: np.ndarray, strength: float) -> np.ndarray:
 def _caption(img: np.ndarray, kicker: str, title: str, sub: str, accent: tuple[int, int, int]) -> np.ndarray:
     h, w = img.shape[:2]
     pil = Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB").convert("RGBA")
-    s = h / 720.0
+    # Keep the complete lower third inside portrait and square compositions.
+    s = min(h / 720.0, w / 1280.0)
     x0 = int(w * 0.065)
     y0 = int(h * 0.70)
     grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -238,7 +239,7 @@ def forest(h: int, w: int, seed: int = 45) -> np.ndarray:
         trees = np.ones(w, np.float32)
         px = 0
         while px < w:
-            tw = int(rng.integers(int(w * 0.018), int(w * 0.045))) + 2
+            tw = int(rng.integers(int(w * 0.018), max(1, int(w * 0.045)))) + 2
             th = float(rng.uniform(0.16, 0.30))
             cx = px + tw / 2
             for xx in range(px, min(w, px + tw)):

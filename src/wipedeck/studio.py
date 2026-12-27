@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 
 from wipedeck.easing import EASINGS
-from wipedeck.render import RenderSpec, render_frame_at, render_to_file, to_uint8
+from wipedeck.render import RenderSpec, Source, _sample, render_frame_at, render_to_file, to_uint8
 from wipedeck.scenes import SCENE_NAMES
 from wipedeck.transitions import DIRECTIONS, TRANSITION_INFO
 
@@ -29,6 +29,7 @@ _STUDIO_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>wipedeck studio — Broadcast & Documentary Transitions</title>
 <style>
+:root { color-scheme: dark; }
   :root { --bg:#0b0d12; --panel:#12151d; --card:#181c26; --border:#28303f; --text:#eeeae2;
           --muted:#949bad; --gold:#d6aa5c; --gold2:#f0cc86; }
   * { box-sizing:border-box; }
@@ -41,7 +42,7 @@ _STUDIO_HTML = r"""<!doctype html>
   .brand small { color:var(--muted); font-size:12px; letter-spacing:.04em; }
   .badge { font-size:12px; color:var(--gold2); background:#221c11; padding:5px 12px; border-radius:999px;
            border:1px solid #4a3b1e; letter-spacing:.04em; }
-  main { display:grid; grid-template-columns: 320px 1fr; gap:20px; padding:20px 26px; max-width:1500px; margin:0 auto; }
+  main { display:grid; grid-template-columns: 320px minmax(0, 1fr); gap:20px; padding:20px 26px; max-width:1500px; margin:0 auto; }
   .panel { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:16px; }
   h2 { margin:0 0 10px; font-size:11px; letter-spacing:.16em; color:var(--muted); text-transform:uppercase; font-weight:600; }
   .tlist { display:flex; flex-direction:column; gap:6px; margin-bottom:18px; }
@@ -60,7 +61,7 @@ _STUDIO_HTML = r"""<!doctype html>
   input[type=number] { width:100%; padding:7px 9px; border-radius:8px; border:1px solid var(--border);
            background:var(--card); color:var(--text); }
   .stage { position:relative; background:#05070a; border:1px solid var(--border); border-radius:14px; overflow:hidden; }
-  .stage img { display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#05070a; }
+  .stage img { display:block; width:100%; aspect-ratio:auto 16/9; max-height:70vh; object-fit:contain; background:#05070a; }
   .hud { position:absolute; left:14px; top:12px; display:flex; gap:8px; }
   .chip { font-size:11px; padding:4px 9px; border-radius:6px; background:rgba(8,10,14,.72); border:1px solid rgba(214,170,92,.35);
           color:var(--gold2); letter-spacing:.06em; }
@@ -70,8 +71,9 @@ _STUDIO_HTML = r"""<!doctype html>
   .keys button { background:none; border:none; color:var(--muted); font-size:11px; cursor:pointer; padding:2px 4px; }
   .keys button:hover { color:var(--gold2); }
   .strip { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; margin-top:14px; }
-  .strip figure { margin:0; }
-  .strip img { width:100%; display:block; border-radius:7px; border:1px solid var(--border); cursor:pointer; aspect-ratio:16/9; }
+  .strip figure { margin:0; min-width:0; }
+  .strip img { width:100%; display:block; border-radius:7px; border:1px solid var(--border); cursor:pointer;
+               aspect-ratio:auto 16/9; max-height:150px; object-fit:contain; }
   .strip figcaption { font-size:11px; color:var(--muted); text-align:center; margin-top:4px; }
   .actions { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-top:16px; }
   button.primary, button.secondary { padding:11px 12px; border-radius:9px; font-size:13px; cursor:pointer; font-weight:600; }
@@ -84,6 +86,20 @@ _STUDIO_HTML = r"""<!doctype html>
   .toggle button { flex:1; padding:7px; border-radius:8px; border:1px solid var(--border); background:var(--card);
                    color:var(--muted); cursor:pointer; font-size:12px; }
   .toggle button.on { color:var(--gold2); border-color:var(--gold); }
+
+@media (max-width: 900px) {
+  header, .brand, .toggle, .hud, .scrub .top { flex-wrap: wrap; gap: 8px; }
+  header, main { padding: 12px; }
+  main { grid-template-columns: minmax(0, 1fr); }
+  .row2 > *, input, select, .strip > *, .actions button { min-width: 0; }
+  .status, .desc { overflow-wrap: anywhere; }
+  .actions button { padding: 10px 6px; min-height: 42px; }
+}
+@media (max-width: 480px) {
+  .strip { gap: 4px; }
+  .keys { flex-wrap: wrap; gap: 4px; }
+  .actions { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
@@ -97,19 +113,19 @@ _STUDIO_HTML = r"""<!doctype html>
     <div class="tlist" id="tlist"></div>
     <h2>Scenes</h2>
     <div class="row2">
-      <div class="control"><label><span>Scene A</span></label><select id="scene_a"></select></div>
-      <div class="control"><label><span>Scene B</span></label><select id="scene_b"></select></div>
+      <div class="control"><label for="scene_a"><span>Scene A</span></label><select id="scene_a"></select></div>
+      <div class="control"><label for="scene_b"><span>Scene B</span></label><select id="scene_b"></select></div>
     </div>
     <h2>Parameters</h2>
-    <div class="control"><label><span>Easing</span></label><select id="easing"></select></div>
-    <div class="control"><label><span>Direction</span></label><select id="direction"></select></div>
-    <div class="control"><label><span>Seed</span><strong id="v_seed">7</strong></label>
+    <div class="control"><label for="easing"><span>Easing</span></label><select id="easing"></select></div>
+    <div class="control"><label for="direction"><span>Direction</span></label><select id="direction"></select></div>
+    <div class="control"><label for="seed"><span>Seed</span><strong id="v_seed">7</strong></label>
       <input id="seed" type="range" min="0" max="999" step="1" value="7" /></div>
     <div class="row2">
-      <div class="control"><label><span>Duration (s)</span></label><input id="duration" type="number" min="0.2" max="10" step="0.1" value="1.2" /></div>
-      <div class="control"><label><span>FPS</span></label><select id="fps"><option>24</option><option selected>30</option><option>60</option></select></div>
+      <div class="control"><label for="duration"><span>Duration (s)</span></label><input id="duration" type="number" min="0.2" max="10" step="0.1" value="1.2" required /></div>
+      <div class="control"><label for="fps"><span>FPS</span></label><select id="fps"><option>24</option><option selected>30</option><option>60</option></select></div>
     </div>
-    <div class="control"><label><span>Export resolution</span></label><select id="resolution">
+    <div class="control"><label for="resolution"><span>Export resolution</span></label><select id="resolution">
       <option value="1280x720" selected>1280 × 720 (HD)</option>
       <option value="1920x1080">1920 × 1080 (Full HD)</option>
       <option value="854x480">854 × 480</option>
@@ -126,13 +142,13 @@ _STUDIO_HTML = r"""<!doctype html>
         <button id="m_matte">Alpha luma matte</button>
       </div>
       <div class="top"><span>Scrub</span><strong id="v_t" style="color:var(--text)">0.50</strong></div>
-      <input id="t" type="range" min="0" max="1" step="0.005" value="0.5" />
+      <input id="t" aria-label="Transition position" type="range" min="0" max="1" step="0.005" value="0.5" />
       <div class="keys" id="keys"></div>
       <div class="strip" id="strip"></div>
       <div class="actions">
         <button class="secondary" id="play">▶ Play</button>
         <button class="primary" id="exp_mp4">Export MP4</button>
-        <button class="secondary" id="exp_gif">Export GIF</button>
+        <button class="secondary" id="exp_gif">Export GIF (max 960 px)</button>
       </div>
       <div class="actions" style="grid-template-columns:1fr 1fr; margin-top:8px">
         <button class="secondary" id="exp_matte">Export alpha matte (WebM VP9)</button>
@@ -145,38 +161,86 @@ _STUDIO_HTML = r"""<!doctype html>
 </main>
 <script>
 const S = { transition: "ink-bleed", t: 0.5, matte: false, playing: false };
-let META = null, seq = 0, timer = null;
+let META = null, timer = null, loading = false, pending = false;
 const $ = (id) => document.getElementById(id);
 
 function params() {
   const q = new URLSearchParams({
     transition: S.transition, t: S.t.toFixed(4), easing: $("easing").value, direction: $("direction").value,
     seed: $("seed").value, scene_a: $("scene_a").value, scene_b: $("scene_b").value, matte: S.matte ? "1" : "0",
+    duration: $("duration").value, fps: $("fps").value, resolution: $("resolution").value,
   });
   return q;
 }
 function refresh() {
-  const mine = ++seq;
+  if (!$("duration").validity.valid) return;
+  $("v_t").textContent = S.t.toFixed(2);
+  // Render at most one full preview at a time and coalesce fast scrubs.
+  if (loading) { pending = true; return; }
+  loading = true;
   const img = new Image();
-  img.onload = () => { if (mine === seq || S.playing) { $("preview").src = img.src; } };
-  img.src = "/api/frame?" + params().toString() + "&_=" + mine;
-  $("hud_name").textContent = S.transition;
-  $("hud_t").textContent = "t = " + Number(S.t).toFixed(2);
-  $("v_t").textContent = Number(S.t).toFixed(2);
+  img.onload = img.onerror = (event) => {
+    loading = false;
+    if (pending) { pending = false; refresh(); return; }
+    if (event.type === "error") {
+      if (S.playing) togglePlay();
+      $("status").textContent = "Preview failed. Check your settings and try again.";
+      loadNextTile();
+      return;
+    }
+    img.id = "preview";
+    img.alt = $("preview").alt;
+    $("preview").replaceWith(img);
+    $("hud_name").textContent = S.transition;
+    $("hud_t").textContent = "t = " + S.t.toFixed(2);
+    loadNextTile();
+  };
+  img.src = "/api/frame?" + params().toString();
 }
-let stripTimer = null;
+const tiles = [];
+let stripTimer = null, activeTile = null;
+function loadNextTile() {
+  // The server renders under a single lock. Leave the full preview ahead
+  // of the strip and never queue five more requests on every adjustment.
+  if (loading || activeTile || !tiles.length) return;
+  const {slot, url} = tiles.shift();
+  const img = new Image();
+  activeTile = img;
+  img.onload = img.onerror = event => {
+    img.onload = img.onerror = null;
+    activeTile = null;
+    // A setting change removes the old slots while a tile is in flight.
+    if (slot.isConnected) {
+      if (event.type === "load") {
+        img.alt = slot.alt;
+        img.onclick = slot.onclick;
+        slot.replaceWith(img);
+      } else {
+        slot.alt = "Preview unavailable";
+      }
+    }
+    loadNextTile();
+  };
+  img.src = url;
+}
 function refreshStrip() {
   clearTimeout(stripTimer);
+  tiles.length = 0;
+  const strip = $("strip");
+  strip.replaceChildren();
   stripTimer = setTimeout(() => {
-    const strip = $("strip"); strip.innerHTML = "";
+    if (!$("duration").validity.valid) return;
     [0, 0.25, 0.5, 0.75, 1].forEach((t) => {
       const q = params(); q.set("t", t.toFixed(2)); q.set("small", "1");
       const fig = document.createElement("figure");
-      const im = document.createElement("img"); im.src = "/api/frame?" + q.toString();
+      const im = document.createElement("img");
+      im.alt = "Preview at " + t.toFixed(2);
       im.onclick = () => { S.t = t; $("t").value = t; refresh(); };
       const cap = document.createElement("figcaption"); cap.textContent = "t = " + t.toFixed(2);
       fig.appendChild(im); fig.appendChild(cap); strip.appendChild(fig);
+      tiles.push({slot: im, url: "/api/frame?" + q.toString()});
     });
+    loadNextTile();
   }, 120);
 }
 function changed() { refresh(); refreshStrip(); }
@@ -201,7 +265,8 @@ async function init() {
   const fill = (id, items, sel) => { items.forEach((v) => { const o = document.createElement("option"); o.value = v; o.textContent = v; if (v === sel) o.selected = true; $(id).appendChild(o); }); };
   fill("scene_a", META.scenes, "coast"); fill("scene_b", META.scenes, "city");
   fill("easing", META.easings, "ease-in-out"); fill("direction", META.directions, "left");
-  ["scene_a", "scene_b", "easing", "direction"].forEach((id) => $(id).onchange = changed);
+  ["scene_a", "scene_b", "easing", "direction", "fps", "resolution"].forEach((id) => $(id).onchange = changed);
+  $("duration").oninput = changed;
   $("seed").oninput = () => { $("v_seed").textContent = $("seed").value; changed(); };
   $("t").oninput = () => { S.t = Number($("t").value); refresh(); };
   const keys = $("keys");
@@ -217,28 +282,33 @@ async function init() {
   changed();
 }
 function togglePlay() {
+  if (!S.playing && !$("duration").reportValidity()) return;
   S.playing = !S.playing;
   $("play").textContent = S.playing ? "❚❚ Pause" : "▶ Play";
   if (!S.playing) { clearInterval(timer); return; }
-  const dur = Math.max(0.2, Number($("duration").value)) * 1000;
   const start = performance.now();
   timer = setInterval(() => {
+    if (loading || !$("duration").validity.valid) return;
+    const dur = Number($("duration").value) * 1000;
     const e = ((performance.now() - start) % (dur + 700)) / dur;
     S.t = Math.min(1, e); $("t").value = S.t; refresh();
   }, 1000 / 15);
 }
 async function exportAs(fmt) {
+  if (!$("duration").reportValidity()) return;
+  if (S.playing) togglePlay();
   const btns = document.querySelectorAll(".actions button"); btns.forEach((b) => (b.disabled = true));
   $("status").textContent = "Rendering " + fmt + " …";
   try {
     const body = Object.fromEntries(params());
-    body.format = fmt; body.duration = $("duration").value; body.fps = $("fps").value; body.resolution = $("resolution").value;
+    body.format = fmt;
     const res = await fetch("/api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) { throw new Error(await res.text()); }
     const blob = await res.blob();
     const cd = res.headers.get("Content-Disposition") || "";
     const name = (cd.match(/filename="([^"]+)"/) || [])[1] || ("wipedeck." + fmt);
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     $("status").textContent = "Exported " + name + " (" + (blob.size / 1024).toFixed(0) + " KB).";
   } catch (e) { $("status").textContent = "Export failed: " + e.message; }
   btns.forEach((b) => (b.disabled = false));
@@ -250,11 +320,16 @@ init();
 """
 
 
-def _spec_from(q: dict) -> tuple[RenderSpec, float, bool, bool]:
+def _spec_from(q: dict, *, preview: bool = True) -> tuple[RenderSpec, float, bool, bool]:
     def one(key: str, default: str) -> str:
         v = q.get(key, default)
         return v[0] if isinstance(v, list) else str(v)
 
+    default_size = f"{PREVIEW_W}x{PREVIEW_H}" if preview else "1280x720"
+    try:
+        w, h = map(int, one("resolution", default_size).lower().split("x"))
+    except ValueError as exc:
+        raise ValueError("resolution must look like 1280x720") from exc
     spec = RenderSpec(
         transition=one("transition", "ink-bleed"),
         scene_a=one("scene_a", "coast"),
@@ -264,26 +339,58 @@ def _spec_from(q: dict) -> tuple[RenderSpec, float, bool, bool]:
         seed=int(float(one("seed", "7"))),
         duration=float(one("duration", "1.2")),
         fps=float(one("fps", "30")),
-        width=PREVIEW_W,
-        height=PREVIEW_H,
+        width=w,
+        height=h,
     )
     if spec.scene_a not in SCENE_NAMES or spec.scene_b not in SCENE_NAMES:
         raise ValueError("unknown scene")
     spec.validate()
+    # Use one scale for both axes. GIFs share the preview's size budget.
+    if (preview or one("format", "") == "gif") and max(w, h) > PREVIEW_W:
+        scale = PREVIEW_W / max(w, h)
+        spec.width = 2 * round(w * scale / 2)
+        spec.height = 2 * round(h * scale / 2)
+        spec.validate()
     t = float(np.clip(float(one("t", "0.5")), 0.0, 1.0))
     return spec, t, one("matte", "0") == "1", one("small", "0") == "1"
 
 
-def render_preview_png(q: dict) -> bytes:
+class _PreviewScenes:
+    """One server's current built-in stills, accessed under its render lock."""
+
+    def __init__(self) -> None:
+        self._sources: dict[tuple[str, int, int], Source] = {}
+
+    def pair(self, spec: RenderSpec) -> tuple[Source, Source]:
+        # Built-ins depend only on name and effective preview dimensions.
+        # Evict first so replacing a pair never retains four full images.
+        a = (spec.scene_a, spec.height, spec.width)
+        b = (spec.scene_b, spec.height, spec.width)
+        for key in self._sources.keys() - {a, b}:
+            del self._sources[key]
+        for key in (a, b):
+            if key not in self._sources:
+                name, height, width = key
+                source = Source(None, height, width, spec.fps, name)
+                assert source.still is not None
+                source.still.setflags(write=False)
+                self._sources[key] = source
+        return self._sources[a], self._sources[b]
+
+
+def render_preview_png(q: dict, *, _scenes: _PreviewScenes | None = None) -> bytes:
     spec, t, matte, small = _spec_from(q)
-    rgb, m = render_frame_at(spec, t)
+    if _scenes is None:
+        rgb, m = render_frame_at(spec, t)
+    else:
+        rgb, m = _sample(spec, t, *_scenes.pair(spec))
     if matte:
         g = to_uint8(m)
         img = Image.fromarray(np.dstack([g, g, g]), "RGB")
     else:
         img = Image.fromarray(to_uint8(rgb), "RGB")
     if small:
-        img = img.resize((320, 180), Image.Resampling.LANCZOS)
+        img.thumbnail((320, 320), Image.Resampling.LANCZOS, reducing_gap=None)
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
@@ -303,14 +410,7 @@ def export_bytes(body: dict) -> tuple[bytes, str, str]:
     import zipfile
 
     fmt = str(body.get("format", "mp4"))
-    res = str(body.get("resolution", "1280x720")).lower().split("x")
-    spec, _, _, _ = _spec_from({k: str(v) for k, v in body.items()})
-    spec.width, spec.height = int(res[0]), int(res[1])
-    if fmt == "gif":
-        spec.width, spec.height = min(spec.width, 960), min(spec.height, 960)
-        spec.width -= spec.width % 2
-        spec.height -= spec.height % 2
-    spec.validate()
+    spec, _, _, _ = _spec_from({k: str(v) for k, v in body.items()}, preview=False)
     name = f"wipedeck-{spec.transition}"
     with tempfile.TemporaryDirectory(prefix="wipedeck-studio-") as tmp:
         d = Path(tmp)
@@ -334,6 +434,7 @@ def export_bytes(body: dict) -> tuple[bytes, str, str]:
 
 def create_studio_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     lock = threading.Lock()
+    scenes = _PreviewScenes()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "wipedeck-studio/1.0"
@@ -360,7 +461,7 @@ def create_studio_server(host: str = "127.0.0.1", port: int = 8765) -> Threading
                     self._send(json.dumps(meta()).encode(), "application/json")
                 elif url.path == "/api/frame":
                     with lock:
-                        png = render_preview_png(parse_qs(url.query))
+                        png = render_preview_png(parse_qs(url.query), _scenes=scenes)
                     self._send(png, "image/png")
                 else:
                     self._send(b"not found", "text/plain", HTTPStatus.NOT_FOUND)

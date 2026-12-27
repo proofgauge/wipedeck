@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 
 from wipedeck import __version__
 from wipedeck.easing import EASINGS
-from wipedeck.render import FORMATS, RenderSpec, render_to_file
+from wipedeck.render import FILE_EXTENSIONS, FORMATS, RenderSpec, render_to_file
 from wipedeck.scenes import SCENE_NAMES
 from wipedeck.transitions import DIRECTIONS, TRANSITION_INFO, TRANSITIONS
 
@@ -35,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("-b", "--b", dest="source_b", help="scene B: image, video clip, or scene:<name>")
     r.add_argument("--scene-a", default="coast", choices=SCENE_NAMES, help="built-in scene for A")
     r.add_argument("--scene-b", default="city", choices=SCENE_NAMES, help="built-in scene for B")
-    r.add_argument("-o", "--output", default="transition.mp4", help="output path")
+    r.add_argument("-o", "--output", help="output path (default: transition.mp4, adjusted to --format)")
     r.add_argument("-f", "--format", choices=FORMATS, help="mp4, gif, png-seq, matte, matte-webm")
     r.add_argument("--duration", type=float, default=1.2, help="transition length in seconds")
     r.add_argument("--fps", type=float, default=30.0)
@@ -88,7 +89,11 @@ def main(argv: list[str] | None = None) -> int:
                 direction=args.direction,
                 seed=args.seed,
             )
-            report = render_to_file(spec, args.output, args.format)
+            output = args.output
+            if output is None:
+                fmt = args.format or "mp4"
+                output = "transition" + FILE_EXTENSIONS.get(fmt, f"-{fmt}")
+            report = render_to_file(spec, output, args.format)
             if args.json:
                 print(json.dumps(report, indent=2))
             else:
@@ -133,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             print("scenes:     " + ", ".join(SCENE_NAMES))
             print("formats:    " + ", ".join(FORMATS))
             return 0
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"wipedeck: error: {exc}", file=sys.stderr)
         return 2
     return 1
